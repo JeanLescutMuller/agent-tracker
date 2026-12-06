@@ -39,7 +39,9 @@ adding a tier it has no equivalent of:
    polling is Claude's *only* source of truth even mid-session.
 2. Otherwise, a Codex session's last_seen.json (data/sessions/<uuid>/,
    written by `agent-tracker tick --agent codex`; agent_tracker.newest_seen_age;
-   until 2026-11 the statusline's own per-agent heartbeat file) is fresh within
+   until 2026-11 the statusline's own per-agent heartbeat file; nothing writes it
+   for Codex since 2026-12-06, when its status line was dropped, so this tier no
+   longer fires) is fresh within
    HEARTBEAT_ACTIVE_WINDOW_SECONDS - a statusline is open and idle, so the
    local file above is stale, but someone is watching and other
    sessions/devices on the account can still move the meter. Poll at

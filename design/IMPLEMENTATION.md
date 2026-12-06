@@ -53,7 +53,8 @@ $AGENT_TRACKER_HOME/data/sessions/<uuid>/last_seen.json      written by `agent-t
   pid that has $CLAUDE_CONFIG_DIR/sessions/<pid>.json; else the nearest `claude`/`codex` process). pid_start = that
   process's start time (epoch s). Rewritten only if any field other than ts/dt changed, or ts is ≥ 60 s old.
   Codex: the uuid is the payload's `thread_id` (= its hooks' `session_id`); the tick runs in the window, through
-  my-setup's `codex-statusline-chain` ($CODEX_STATUS_LINE_COMMAND), so pid and pane are the window's.
+  my-setup's `codex-statusline-chain` ($CODEX_STATUS_LINE_COMMAND), so pid and pane are the window's. Not written since
+  2026-12-06: the Codex status line and that chain were dropped (the user).
 
 $AGENT_TRACKER_HOME/data/sessions/<uuid>/lifecycle.jsonl     appended by `agent-tracker hook start|end`; one line < 512 bytes
 {"ts":…,"dt":"…","event":"start","source":"startup|resume|clear|compact","agent":"claude","machine":"…","boot_ts":…,
