@@ -2,7 +2,9 @@
 """How big each Claude account's quota is, when its week resets and when it is billed: data/claude/quota_rules.json
 (the user, 2026-11-27: one file a reader such as my-setup's `claude` command reads to compare accounts in one unit).
 
-  unit                      "point" = one full 5-hour window of the reference account (the first by name, a)
+  unit                      "point" = one full 5-hour window of the reference account: the first by name among the
+                            accounts billing.json says are currently billed (never one fixed account: a cancelled
+                            subscription must not become everyone else's unit); none billed: the first by name
   plan                      the account's rate-limit tier, from its .claude.json (`oauthAccount.organizationRateLimitTier`)
   account_factor            how many points one full 5-hour window of this account is: 1.0 when its plan is the
                             reference's; null when the plans differ (no measured factor between two plans yet: a reader
@@ -165,7 +167,12 @@ def build(now: int) -> dict:
     l_accounts = [a for a in claude_accounts.local_accounts() if a["org_uuid"]]
     db = connect(usage_db.RUNTIME_DIR / "data" / "claude" / "account_quotas.db")
     d_billing = (read_json(billing_path()) or {}).get("accounts") or {}
-    ref = l_accounts[0] if l_accounts else None
+    # The reference is never one fixed account (a cancelled subscription must not become the unit everyone else is
+    # measured against): the first by name among the accounts billing.json says are currently billed; none billed
+    # (nobody logged a receipt, or every account is unpaid): the first by name, same as every other "no account is
+    # preferred" fallback here (the user, 2026-12-07)
+    l_billed = [a for a in l_accounts if isinstance(d_billing.get(a["name"]), dict) and d_billing[a["name"]].get("day_of_month")]
+    ref = (l_billed or l_accounts)[0] if l_accounts else None
     ref_plan = plan_of(ref["config_dir"], ref["name"]) if ref else None
     # The ratio is a property of the plan, not of the login: pool the windows of every account on the same plan
     d_plan = {a["name"]: plan_of(a["config_dir"], a["name"]) for a in l_accounts}

@@ -71,6 +71,27 @@ assert_eq "a: the 31st, next in November = the 30th" "2026-11-30T00:00:00Z" "$(o
 assert_eq "b: the 20th, next 2026-12-20" "2026-12-20T00:00:00Z test" "$(out 'b = d["accounts"]["b"]["billing"]; print(b["next_dt"], b["source"])')"
 assert_eq "c: no entry, null" "None" "$(out 'print(d["accounts"]["c"]["billing"])')"
 
+section "reference account: never fixed, the first by name among the billed accounts (the user, 2026-12-07)"
+cat > "$AGENT_TRACKER_BILLING" <<'J'
+{"accounts": {"b": {"day_of_month": 20, "source": "test"}}}
+J
+assert_eq "a not billed any more, b is: the unit is b's window, not a's" "point = one full 5-hour window of account b" \
+    "$(out 'print(d["unit"])')"
+assert_eq "  ...reference_account is b" "b" "$(out 'print(d["reference_account"])')"
+login a $UA default_claude_pro   # a re-authenticated on a different (lower) plan, still not billed
+assert_eq "a now on another plan than the reference: its own factor is null, not 1 (it is no longer the reference)" \
+    "None" "$(out 'print(d["accounts"]["a"]["account_factor"])')"
+assert_eq "  ...b (the reference, still billed) keeps factor 1 against itself" "1.0" "$(out 'print(d["accounts"]["b"]["account_factor"])')"
+cat > "$AGENT_TRACKER_BILLING" <<'J'
+{"accounts": {}}
+J
+assert_eq "nobody billed: falls back to the first by name (a), same as every other 'no account preferred' rule here" \
+    "a" "$(out 'print(d["reference_account"])')"
+login a $UA default_claude_max_5x   # restore a's login and billing for the section below
+cat > "$AGENT_TRACKER_BILLING" <<'J'
+{"accounts": {"a": {"day_of_month": 31, "source": "test"}, "b": {"day_of_month": 20, "source": "test"}}}
+J
+
 section "the file: written atomically, not rewritten when nothing changed"
 assert_contains "first run writes" "$(python3 "$SRC_DIR/quota_rules.py")" "written:"
 assert_eq "valid JSON with three accounts" "3" "$(jq '.accounts | length' "$AGENT_TRACKER_HOME/data/claude/quota_rules.json")"
