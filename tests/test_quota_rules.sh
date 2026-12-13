@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests for src/quota_rules.py: data/claude/quota_rules.json (2026-11-27). A sandbox HOME and runtime; readings written
-# straight into a fresh account_quotas.db (usage_db's schema), two accounts on one plan, a third on another.
+# straight into a fresh account_quotas.db (usage_db's schema), two accounts on one plan, a third on another; plan history.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/harness.sh"
 
@@ -50,7 +50,7 @@ section "the unit and the plans"
 assert_eq "point = a full 5-hour window of a" "point = one full 5-hour window of account a" "$(out 'print(d["unit"])')"
 assert_eq "plans read from each login" "default_claude_max_5x default_claude_max_5x default_claude_max_20x" \
     "$(out 'print(*(d["accounts"][n]["plan"] for n in "abc"))')"
-assert_eq "same plan as a: factor 1; another plan: null (never compared)" "1.0 1.0 None" \
+assert_eq "same plan as a: factor 1; Max 20x (no measured size): null (never compared)" "1.0 1.0 None" \
     "$(out 'print(*(d["accounts"][n]["account_factor"] for n in "abc"))')"
 
 section "5-hour windows per week: measured, pooled per plan"
@@ -78,15 +78,44 @@ J
 assert_eq "a not billed any more, b is: the unit is b's window, not a's" "point = one full 5-hour window of account b" \
     "$(out 'print(d["unit"])')"
 assert_eq "  ...reference_account is b" "b" "$(out 'print(d["reference_account"])')"
-login a $UA default_claude_pro   # a re-authenticated on a different (lower) plan, still not billed
-assert_eq "a now on another plan than the reference: its own factor is null, not 1 (it is no longer the reference)" \
-    "None" "$(out 'print(d["accounts"]["a"]["account_factor"])')"
+login a $UA default_claude_ai   # a re-authenticated on Pro, still not billed
+assert_eq "a now on Pro, the reference b on Max 5x: a's factor is 1/4.11 (measured), not 1 (no longer the reference)" \
+    "0.2433" "$(out 'print(d["accounts"]["a"]["account_factor"])')"
+login a $UA default_claude_team   # a tier SIZE does not know
+assert_eq "  ...a plan of unknown size: null (never compared)" "None" "$(out 'print(d["accounts"]["a"]["account_factor"])')"
 assert_eq "  ...b (the reference, still billed) keeps factor 1 against itself" "1.0" "$(out 'print(d["accounts"]["b"]["account_factor"])')"
 cat > "$AGENT_TRACKER_BILLING" <<'J'
 {"accounts": {}}
 J
 assert_eq "nobody billed: falls back to the first by name (a), same as every other 'no account preferred' rule here" \
     "a" "$(out 'print(d["reference_account"])')"
+login a $UA default_claude_max_5x   # restore a's login and billing for the section below
+cat > "$AGENT_TRACKER_BILLING" <<'J'
+{"accounts": {"a": {"day_of_month": 31, "source": "test"}, "b": {"day_of_month": 20, "source": "test"}}}
+J
+
+section "plan history: each window under the plan its account had then (billing.json plan_history; the user, 2026-12-13)"
+# a: Max 5x from NOW-30d, Pro from NOW-10d+30min (inside the window that starts at NOW-10d); logged in on Pro now.
+# b: no plan_history (its login's Max 5x, all along). a's windows: 11 on Max 5x (NOW-21d..NOW-11d), 1 across the change
+# (dropped), 9 on Pro.
+billing_hist() { python3 -c "import json; N=$NOW; print(json.dumps({'accounts': {
+    'a': {'day_of_month': 13, 'source': 'test', 'plan_history': [
+        {'ts': N - 30 * 86400, 'plan': 'Claude Max 5x'}, {'ts': N - 10 * 86400 + 1800, 'plan': $1}]},
+    'b': {'day_of_month': 20, 'source': 'test'}}}))" > "$AGENT_TRACKER_BILLING"; }
+login a $UA default_claude_ai
+billing_hist "'Claude Pro'"
+assert_eq "a's Pro windows only: 9 (its 11 Max 5x windows and the one across the change are not Pro)" '9 {"a": 9} 8.0' \
+    "$(out 'w = d["accounts"]["a"]["five_hour_windows_per_week"]; print(w["n"], json.dumps(w["n_by_account"]), w["median"])')"
+assert_eq "b's Max 5x pool: a's 11 Max 5x windows with b's 21" '{"a": 11, "b": 21}' \
+    "$(out 'print(json.dumps(d["accounts"]["b"]["five_hour_windows_per_week"]["n_by_account"]))')"
+assert_eq "reference a (Pro): a factor 1, b 4.11, c (Max 20x) null" "1.0 4.11 None" \
+    "$(out 'print(*(d["accounts"][n]["account_factor"] for n in "abc"))')"
+assert_eq "b's points: 1% of its 5h = 0.0411 Pro windows" "0.0411" "$(out 'print(d["accounts"]["b"]["points_per_5h_pct"])')"
+billing_hist None
+assert_eq "cancelled (plan null) instead: no window after it counts, not even as the previous plan" "None" \
+    "$(out 'print(d["accounts"]["a"]["five_hour_windows_per_week"])')"
+assert_eq "  ...and Max 5x keeps a's 11 windows before it" '{"a": 11, "b": 21}' \
+    "$(out 'print(json.dumps(d["accounts"]["b"]["five_hour_windows_per_week"]["n_by_account"]))')"
 login a $UA default_claude_max_5x   # restore a's login and billing for the section below
 cat > "$AGENT_TRACKER_BILLING" <<'J'
 {"accounts": {"a": {"day_of_month": 31, "source": "test"}, "b": {"day_of_month": 20, "source": "test"}}}

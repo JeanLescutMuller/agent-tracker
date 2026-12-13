@@ -5,14 +5,17 @@
   unit                      "point" = one full 5-hour window of the reference account: the first by name among the
                             accounts billing.json says are currently billed (never one fixed account: a cancelled
                             subscription must not become everyone else's unit); none billed: the first by name
-  plan                      the account's rate-limit tier, from its .claude.json (`oauthAccount.organizationRateLimitTier`)
+  plan                      the account's rate-limit tier now, from its .claude.json (`oauthAccount.organizationRateLimitTier`)
   account_factor            how many points one full 5-hour window of this account is: 1.0 when its plan is the
-                            reference's; null when the plans differ (no measured factor between two plans yet: a reader
-                            must not compare them, FOR_READERS rule 11)
+                            reference's; between Pro and Max 5x, SIZE's measured ratio (2026-12-13); null for any other
+                            pair of plans (a reader must not compare them, FOR_READERS rule 11)
   five_hour_windows_per_week  measured, per plan (every account on that plan pooled: the limits are the plan's): within
                             each 5-hour window of the last WINDOW_DAYS days, (5-hour % gained) / (7-day % gained);
-                            median, p10, p90, n and n per account. Only windows that gained MIN_GAIN_5H on the 5-hour
-                            meter and MIN_GAIN_7D on the 7-day one: below, the 1% steps of the 7-day meter swing the
+                            median, p10, p90, n and n per account. Each window counts for the plan its account had at the
+                            time, from billing.json's plan_history (the user, 2026-12-13: a's Max 5x months must not count
+                            as Pro); a window across a plan change, or while the account had no plan, is dropped; an account
+                            without plan_history: its login's plan, all along. Only windows that gained MIN_GAIN_5H on the
+                            5-hour meter and MIN_GAIN_7D on the 7-day one: below, the 1% steps of the 7-day meter swing the
                             ratio from 5 to 40 (adhoc_quotas_analysis/CONCLUSIONS.md §2)
   points_per_5h_pct, points_per_7d_pct   what 1% of each meter is worth, in points
   weekly_reset              the 7-day window's reset: fixed per account (a weekday and a UTC time, every 7 days), the most
@@ -45,10 +48,17 @@ import usage_db  # noqa: E402
 WINDOW_DAYS = 28          # the ratio is measured on this many recent days (use changes; so may the limits)
 MIN_GAIN_5H = 10          # % gained on the 5-hour meter within the window
 MIN_GAIN_7D = 2           # % gained on the 7-day meter within the same window
-MIN_WINDOWS = 5           # fewer: also use older windows of the same plan, back to the plan's first reading
+MIN_WINDOWS = 5           # fewer for a plan: all of that plan's windows, back to its first one
 GRID_S = 600              # reset times jitter by a second; Claude rounds a 5-hour end to 10 min (load.GRID_S)
 WEEK_S = 7 * 86400
 FIVE_H_S = 5 * 3600
+# billing.json's plan names -> the login's rate-limit tier
+TIER_OF = {"Claude Pro": "default_claude_ai", "Claude Max 5x": "default_claude_max_5x",
+           "Claude Max 20x": "default_claude_max_20x"}
+# A plan's full 5-hour window, in Pro windows: measured in Claude Code's own $ (Max 5x B $194.17 / Pro B $47.29 = 4.11,
+# the same on the 7-day meter; adhoc_quotas_analysis/CONCLUSIONS.md §2, 2026-10), not Anthropic's stated 5. Max 20x: not
+# measured, so not here (null factor)
+SIZE = {"default_claude_ai": 1.0, "default_claude_max_5x": 4.11}
 
 
 def billing_path() -> Path:
@@ -69,6 +79,28 @@ def plan_of(config_dir: str, name: str) -> str | None:
         path = Path.home() / ".claude.json"
     d = read_json(path) or {}
     return (d.get("oauthAccount") or {}).get("organizationRateLimitTier")
+
+
+def plan_history(bill) -> list[tuple[int, str | None]]:
+    """[(ts, tier or None)] from billing.json's plan_history, oldest first: the plan in force from ts on (None: no plan,
+    a cancelled subscription after its paid period)."""
+    l_e = (bill or {}).get("plan_history") if isinstance(bill, dict) else None
+    return sorted(((int(e["ts"]), TIER_OF.get(e["plan"], e["plan"])) for e in l_e or []), key=lambda x: x[0])
+
+
+def plan_at(l_hist: list[tuple], ts: int, login_plan: str | None) -> str | None:
+    """The plan the account had at ts: the last plan_history entry at or before ts (None: before the first one, or
+    cancelled); an account without plan_history: its login's plan."""
+    if not l_hist:
+        return login_plan
+    return ([p for t, p in l_hist if t <= ts] or [None])[-1]
+
+
+def factor(plan: str | None, ref_plan: str | None) -> float | None:
+    """Points per full 5-hour window of `plan`, a point being one of `ref_plan`'s; None: the two are not comparable."""
+    if plan and plan == ref_plan:
+        return 1.0
+    return round(SIZE[plan] / SIZE[ref_plan], 4) if plan in SIZE and ref_plan in SIZE else None
 
 
 def connect(path: Path):
@@ -103,8 +135,8 @@ def windows(l_rows: list[tuple], i_pct: int, i_end: int) -> dict:
     return d_out
 
 
-def ratios(l_rows: list[tuple]) -> list[float]:
-    """(5-hour % gained) / (7-day % gained) within each 5-hour window that gained enough on both."""
+def ratios(l_rows: list[tuple]) -> list[tuple[int, int, float]]:
+    """(first ts, last ts, (5-hour % gained) / (7-day % gained)) of each 5-hour window that gained enough on both."""
     d5, d7 = windows(l_rows, 1, 2), windows(l_rows, 3, 4)
 
     def pct7_at(ts: int) -> float | None:
@@ -121,7 +153,7 @@ def ratios(l_rows: list[tuple]) -> list[float]:
         q0, q1 = pct7_at(t0), pct7_at(t1)
         if q0 is None or q1 is None or p1 - p0 < MIN_GAIN_5H or q1 - q0 < MIN_GAIN_7D:
             continue
-        l_out.append((p1 - p0) / (q1 - q0))
+        l_out.append((t0, t1, (p1 - p0) / (q1 - q0)))
     return l_out
 
 
@@ -174,31 +206,45 @@ def build(now: int) -> dict:
     l_billed = [a for a in l_accounts if isinstance(d_billing.get(a["name"]), dict) and d_billing[a["name"]].get("day_of_month")]
     ref = (l_billed or l_accounts)[0] if l_accounts else None
     ref_plan = plan_of(ref["config_dir"], ref["name"]) if ref else None
-    # The ratio is a property of the plan, not of the login: pool the windows of every account on the same plan
+    # The ratio is a property of the plan, not of the login: pool the windows of every account on the same plan, each
+    # window under the plan its account had then (plan_history), never under today's (the user, 2026-12-13)
     d_plan = {a["name"]: plan_of(a["config_dir"], a["name"]) for a in l_accounts}
-    d_rows = {a["name"]: readings(db, a["org_uuid"], a["name"] == "a", now - WINDOW_DAYS * 86400) for a in l_accounts}
-    d_ratios = {name: ratios(l_rows) for name, l_rows in d_rows.items()}
-    since = now - WINDOW_DAYS * 86400
-    if sum(map(len, d_ratios.values())) < MIN_WINDOWS:   # too few recent windows: the whole history
-        d_ratios = {a["name"]: ratios(readings(db, a["org_uuid"], a["name"] == "a", 0)) for a in l_accounts}
-        since = 0
+    d_pool = collections.defaultdict(list)   # plan: [(account, first ts, ratio)]
+    d_recent = {}                            # account: its readings of the last WINDOW_DAYS days (for weekly_reset)
+    for a in l_accounts:
+        l_rows = readings(db, a["org_uuid"], a["name"] == "a", 0)
+        d_recent[a["name"]] = [r for r in l_rows if r[0] >= now - WINDOW_DAYS * 86400]
+        l_hist = plan_history(d_billing.get(a["name"]))
+        for t0, t1, ratio in ratios(l_rows):
+            plan = plan_at(l_hist, t0, d_plan[a["name"]])
+            if plan is not None and plan == plan_at(l_hist, t1, d_plan[a["name"]]):
+                d_pool[plan].append((a["name"], t0, ratio))
+
+    def per_week(plan: str | None) -> dict | None:
+        """The plan's windows of the last WINDOW_DAYS days; fewer than MIN_WINDOWS: all of them."""
+        l_all = d_pool.get(plan) or []
+        since = now - WINDOW_DAYS * 86400
+        l_w = [w for w in l_all if w[1] >= since]
+        if len(l_w) < MIN_WINDOWS:
+            l_w, since = l_all, min((w[1] for w in l_all), default=since)
+        l_r = [w[2] for w in l_w]
+        return ({"median": round(statistics.median(l_r), 2), "p10": round(quantile(l_r, 0.1), 2),
+                 "p90": round(quantile(l_r, 0.9), 2), "n": len(l_r),
+                 "n_by_account": dict(collections.Counter(w[0] for w in l_w)), "since_dt": iso(since)} if l_r else None)
+
     d_out = {}
     for a in l_accounts:
         plan = d_plan[a["name"]]
-        l_rows = d_rows[a["name"]]
-        l_same = [n for n in d_ratios if d_plan[n] == plan]
-        l_r = [r for n in l_same for r in d_ratios[n]]
-        per_week = ({"median": round(statistics.median(l_r), 2), "p10": round(quantile(l_r, 0.1), 2),
-                     "p90": round(quantile(l_r, 0.9), 2), "n": len(l_r),
-                     "n_by_account": {n: len(d_ratios[n]) for n in l_same}, "since_dt": iso(since)} if l_r else None)
-        factor = 1.0 if plan and plan == ref_plan else None
+        l_rows = d_recent[a["name"]]
+        per_week_ = per_week(plan)
+        factor_ = factor(plan, ref_plan)
         bill = d_billing.get(a["name"])
         d_out[a["name"]] = {
             "org_uuid": a["org_uuid"], "plan": plan,
-            "account_factor": factor,
-            "five_hour_windows_per_week": per_week,
-            "points_per_5h_pct": round(factor / 100, 6) if factor is not None else None,
-            "points_per_7d_pct": round(factor * per_week["median"] / 100, 6) if factor is not None and per_week else None,
+            "account_factor": factor_,
+            "five_hour_windows_per_week": per_week_,
+            "points_per_5h_pct": round(factor_ / 100, 6) if factor_ is not None else None,
+            "points_per_7d_pct": round(factor_ * per_week_["median"] / 100, 6) if factor_ is not None and per_week_ else None,
             "weekly_reset": weekly_reset(l_rows or readings(db, a["org_uuid"], a["name"] == "a", now - 5 * WEEK_S), now),
             "billing": ({**bill, "next_ts": next_billing(int(bill["day_of_month"]), now),
                          "next_dt": iso(next_billing(int(bill["day_of_month"]), now))}
