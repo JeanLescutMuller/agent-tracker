@@ -87,3 +87,18 @@ Claude Code takes its login from its config folder (`CLAUDE_CONFIG_DIR`, else `~
 Same day, the leftovers of the one-account era removed (the user, 2026-12-04):
 - The view `latest` (the account with the most room left) is gone: schema 6. A new database never has it; an existing one loses it on its first open for writing (`usage_db.UPGRADES`: `DROP VIEW IF EXISTS latest`, user_version 5 → 6, under the write lock), so the first tick or poll after the deploy. Readers use `latest_by_account` and the session's account (FOR_READERS rule 19); auto-job-apply's `limits.py` switched the same day. `migrate_to_target.py accounts-v4` / `accounts-v5` no longer recreate it.
 - `src/statusline_payload_reader.py` (the compatibility wrapper that stored a payload and printed `latest` as six `\x1c` fields) is deleted, and with it `logs/statusline_reader.err`, `ingest_account_quota.FIELD_SEP` and `_round`. Nothing ran it since the statusline switch (`agent-tracker tick`). The deployed copy `~/opt/agent-tracker/src/statusline_payload_reader.py` is not removed by `install.sh` (no migration logic there): delete it by hand at deploy.
+
+## Plan changes of the Claude accounts (the log, kept up to date)
+
+Every subscription change of a Claude account, newest last. **A percent of an account is not comparable across one of its rows**: split any percent series, budget or %-to-tokens conversion of that account at the row's `dt`. The same rows, machine-readable, are `plan_history` per account in `~/.config/agent-tracker/billing.json` (Mac and NAS, identical; outside this public repo), whose current `plan` / `day_of_month` `quota_rules.py` reads. A new change: a row here **and** in `billing.json` on both machines, from the receipt (Gmail, through agent-firewall).
+
+| ts | dt | account | plan after | source |
+|---|---|---|---|---|
+| 1785417911 | 2026-07-30T13:25:11Z | a | Pro | `.claude.json` `subscriptionCreatedAt` |
+| 1791391860 | 2026-10-07T16:51:00Z | a | Max 5x (CHF 85/month) | the 7-day meter reset (row 2026-10-07 above) |
+| 1795099402 | 2026-11-19T14:43:22Z | b | Pro | Gmail: "Your Pro subscription is confirmed", receipt #2316-4980-4766 |
+| 1795188347 | 2026-11-20T15:25:47Z | b | Max 5x (CHF 85/month, billed the 20th) | Gmail: receipt #2021-7095-0647 |
+| 1796589603 | 2026-12-06T20:40:03Z | a | none (cancelled; Max 5x ran to 2026-12-07) | Gmail: "Your Claude Max subscription was canceled"; the user, 2026-12-07 |
+| 1797168313 | 2026-12-13T13:25:13Z | a | Pro (CHF 17/month, billed the 13th): about 1/5 of b | Gmail: "Your Pro subscription is confirmed", receipt #2271-5048-6616; login tier `default_claude_ai` from 13:26:38Z; the user, 2026-12-13 |
+
+Since 2026-12-13 the two accounts are on different plans, and `quota_rules.json` gives no factor between them (`account_factor` null for b): my-setup's `claude` then picks by "most room left" in %, as if 1% of a weighed as much as 1% of b.
